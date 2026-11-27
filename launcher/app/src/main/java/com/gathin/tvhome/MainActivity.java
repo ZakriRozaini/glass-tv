@@ -128,6 +128,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private View btnInputs;
     private TextView btnWifi;
     private TextView shamsiDate;
+    /** Prayer-time line under the clock and its JAKIM zone (empty zone: off). */
+    private TextView prayerLine;
+    private String prayerZone = "";
+    private boolean prayerFetching;
+    private long prayerTriedAt;
     private boolean shamsi;
     private String vpnApp;
     private SpringAnimation springX, springY;
@@ -232,6 +237,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         public void run() {
             updateShamsiDate();
             updateWifiLabel();
+            updatePrayerTimes();
             refreshPlacesIfDue();
             handler.postDelayed(this, MINUTE_MS);
         }
@@ -291,6 +297,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         });
         btnWifi = findViewById(R.id.btnWifi);
         if (!cfg.showNetworkPill) btnWifi.setVisibility(View.GONE);
+        prayerLine = findViewById(R.id.prayerLine);
+        prayerZone = cfg.prayerZone;
         shamsiDate = findViewById(R.id.shamsiDate);
         shamsi = cfg.shamsiDate;
         if (shamsi) {
@@ -669,6 +677,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         resuming = true;
         reloadApps(true);
         updateShamsiDate();
+        updatePrayerTimes();
         updateWifiLabel();
         updateInputsButton();
         startWallpaperRotation();
@@ -869,6 +878,35 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             showRect.set(0, -(int) pad * 2, item.getWidth(), item.getHeight() + (int) pad);
             grid.requestChildRectangleOnScreen(item, showRect, reducedMotion);
         }
+    }
+
+    // ---- prayer times ----------------------------------------------------------------------------
+
+    /**
+     * Shows today's prayer times under the clock, the next one bright. Kept times show at once; when
+     * today's are missing they are fetched once off the main thread (JAKIM e-solat) and shown on arrival.
+     */
+    private void updatePrayerTimes() {
+        if (prayerLine == null || prayerZone.isEmpty()) return;
+        int[] times = PrayerTimes.today(this, prayerZone);
+        if (times != null) {
+            prayerLine.setText(PrayerTimes.line(times, PrayerTimes.nowMinutes(),
+                    android.text.format.DateFormat.is24HourFormat(this)));
+            prayerLine.setVisibility(View.VISIBLE);
+            return;
+        }
+        // After a failed try, wait ten minutes before asking JAKIM again.
+        if (prayerFetching || android.os.SystemClock.elapsedRealtime() - prayerTriedAt < 10 * 60_000L && prayerTriedAt != 0) return;
+        prayerTriedAt = android.os.SystemClock.elapsedRealtime();
+        prayerFetching = true;
+        final String zone = prayerZone;
+        new Thread(() -> {
+            boolean ok = PrayerTimes.fetch(getApplicationContext(), zone);
+            handler.post(() -> {
+                prayerFetching = false;
+                if (ok && !isDestroyed()) updatePrayerTimes();
+            });
+        }, "prayer-times").start();
     }
 
     // ---- top shelf -------------------------------------------------------------------------------

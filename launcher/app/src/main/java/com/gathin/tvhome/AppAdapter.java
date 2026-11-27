@@ -1,5 +1,6 @@
 package com.gathin.tvhome;
 
+import android.animation.ValueAnimator;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
@@ -10,7 +11,12 @@ import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.RectF;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
@@ -87,7 +93,90 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         }
     }
 
-    static final float FOCUS_SCALE = 1.07f;
+
+    /**
+     * Drawn over a tile (its foreground, clipped to the tile's rounded outline): the tile you are not on
+     * is shown in black and white, and the one you are on gets a bright ring, so the selection reads at a glance from the
+     * sofa. {@code progress} 0 is "not selected", 1 is "selected"; it eases between them. A plain fill
+     * and a stroke, no offscreen layer, so it costs next to nothing on a weak GPU.
+     */
+    static final class FocusOverlay extends Drawable {
+        private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF box = new RectF();
+        private final float density;
+        private final float stroke;
+        private float progress;
+        private ValueAnimator animator;
+        /** Told whenever progress changes, so the tile's picture can follow with its colour. */
+        Runnable onChange;
+
+        FocusOverlay(float density) {
+            this.density = density;
+            stroke = 3f * density;
+            ring.setStyle(Paint.Style.STROKE);
+            ring.setStrokeWidth(stroke);
+            ring.setColor(0xFFFFFFFF);
+        }
+
+        public float getProgress() {
+            return progress;
+        }
+
+        public void setProgress(float p) {
+            progress = p;
+            invalidateSelf();
+            if (onChange != null) onChange.run();
+        }
+
+        void set(float p) {
+            if (animator != null) animator.cancel();
+            setProgress(p);
+        }
+
+        void animateTo(float p, int ms) {
+            if (animator != null) animator.cancel();
+            // A plain ValueAnimator: ObjectAnimator reaches setProgress by reflection, which fails on
+            // this non-public class and leaves the tile stuck in black and white.
+            animator = ValueAnimator.ofFloat(progress, p);
+            animator.setDuration(ms);
+            animator.addUpdateListener(a -> setProgress((Float) a.getAnimatedValue()));
+            animator.start();
+        }
+
+        @Override
+        public void draw(@NonNull Canvas canvas) {
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            if (progress > 0.01f) {
+                float r = cornerRadius(b.width(), density);
+                ring.setAlpha(Math.round(255 * progress));
+                box.set(b);
+                box.inset(stroke / 2f, stroke / 2f);
+                canvas.drawRoundRect(box, r, r, ring);
+            }
+        }
+
+        @Override public void setAlpha(int alpha) { }
+        @Override public void setColorFilter(android.graphics.ColorFilter cf) { }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Black and white, shared by every tile at rest. */
+    private static final ColorMatrixColorFilter GREY;
+    static {
+        ColorMatrix m = new ColorMatrix();
+        m.setSaturation(0f);
+        GREY = new ColorMatrixColorFilter(m);
+    }
+
+    /** Partly coloured, for the few frames of a tile turning from black and white to colour (or back). */
+    private static ColorMatrixColorFilter saturation(float s) {
+        ColorMatrix m = new ColorMatrix();
+        m.setSaturation(s);
+        return new ColorMatrixColorFilter(m);
+    }
+
+    static final float FOCUS_SCALE = 1.12f;
     /** Shared by every tile's zoom, so a focus move makes no new objects. */
     private static final DecelerateInterpolator ZOOM_REDUCED = new DecelerateInterpolator();
     private static final OvershootInterpolator ZOOM_IN = new OvershootInterpolator(1.6f);
@@ -310,6 +399,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         h.name.setVisibility(position < dockSize ? View.INVISIBLE : View.VISIBLE);   // the dock has no labels
         boolean focused = h.card.isFocused();   // a rebind after reload() can hit the focused tile
         h.name.setAlpha(focused ? 1f : 0f);
+        h.overlay.set(focused ? 1f : 0f);
         h.card.setScaleX(focused ? FOCUS_SCALE : 1f);
         h.card.setScaleY(focused ? FOCUS_SCALE : 1f);
         if (e.banner != null) {
@@ -496,6 +586,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         final TextView label;
         final TextView name;
         final boolean reducedMotion;
+        final FocusOverlay overlay;
 
         Holder(View v, TileListener listener, boolean reducedMotion) {
             super(v);
@@ -515,6 +606,16 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 }
             });
             card.setClipToOutline(true);
+            overlay = new FocusOverlay(density);
+            card.setForeground(overlay);
+            // Black and white until the tile is selected: the picture's colour comes in with the ring.
+            overlay.onChange = () -> {
+                float p = overlay.getProgress();
+                android.graphics.ColorFilter f = p >= 0.99f ? null
+                        : p <= 0.01f ? GREY : saturation(p);
+                banner.setColorFilter(f);
+                icon.setColorFilter(f);
+            };
 
             card.setOnKeyListener((view, keyCode, event) -> {
                 if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
@@ -526,6 +627,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
 
             card.setOnFocusChangeListener((view, focused) -> {
                 float s = focused ? FOCUS_SCALE : 1.0f;
+                overlay.animateTo(focused ? 1f : 0f, reducedMotion ? 90 : 160);
                 view.animate().cancel();
                 name.animate().cancel();
                 if (reducedMotion) {

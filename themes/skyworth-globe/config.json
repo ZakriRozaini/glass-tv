@@ -1,0 +1,11 @@
+{
+  "dock_apps": [
+    "com.google.android.youtube.tv",
+    "com.netflix.ninja",
+    "in.startv.hotstar.dplus.tv",
+    "com.spotify.tv.android"
+  ],
+  "reduced_motion": false,
+  "show_network_pill": true,
+  "prayer_zone": "SGR01"
+}
